@@ -1,0 +1,17 @@
+{
+  "url": "https://tixcraft.com/activity/detail/26_energy",
+  "activity_name": "Energy《ALL IN 全面進擊》台北小巨蛋演唱會",
+  "game_selection": "any",
+  "dates": [
+    "2026/03/20 (Fri.) 19:00"
+  ],
+  "areas": "4800, 3800, 2800, 1800, 6800",
+  "select_all_areas": true,
+  "ticket_count": "2",
+  "negative_text": "身障",
+  "execution_mode": "full",
+  "step4_url": "https://tixcraft.com/ticket/area/26_twice/21471",
+  "refresh_interval": "2",
+  "ocr_enabled": true,
+  "ocr_force_retry": true
+}

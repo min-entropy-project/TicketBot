@@ -1,0 +1,10 @@
+selenium>=4.15.0
+requests>=2.31.0
+# 可选：用于验证码识别（推荐使用 ddddocr，识别准确率更高）
+# ddddocr>=1.4.11
+# 安装方法: pip install ddddocr
+# 可选：用于热键功能（支持 Ctrl+Shift+P 暂停/继续）
+# keyboard>=0.13.5
+# 安装方法: pip install keyboard
+# 注意：在 macOS 上可能需要管理员权限: sudo pip install keyboard
+
