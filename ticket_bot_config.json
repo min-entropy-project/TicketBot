@@ -9,9 +9,6 @@
   "select_all_areas": true,
   "ticket_count": "2",
   "negative_text": "身障",
-  "execution_mode": "full",
-  "step4_url": "https://tixcraft.com/ticket/area/26_twice/21471",
-  "refresh_interval": "2",
   "ocr_enabled": true,
   "ocr_force_retry": true
 }

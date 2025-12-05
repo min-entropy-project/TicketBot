@@ -69,7 +69,8 @@ class TicketBot:
             ocr_captcha_force_submit: 如果 OCR 识别失败，是否强制重新识别
             headless: 是否使用无头模式（不显示浏览器窗口）
             browser: 使用的浏览器，可选 "chrome" 或 "firefox"
-            negative_text: 区域文本中如果包含此文字则跳过，例如: "VIP" 或 "保留"
+            negative_text: 區域文字中如果包含此「關鍵字」則跳過；可用逗號分隔多個關鍵字，
+                           例如: "身障, 優先, VIP"
             target_game_name: 目标场次名称，例如: "TWICE＜THIS IS FOR＞WORLD TOUR IN TAIPEI"
             specific_game: 是否选择特定场次（True=特定场次，False=不特定场次，选择第一个可用的）
         """
@@ -83,7 +84,12 @@ class TicketBot:
         self.ocr_captcha_force_submit = ocr_captcha_force_submit
         self.headless = headless
         self.browser = browser.lower()
+        # 負面文字：允許用逗號分隔多個關鍵字，例如 "身障, 優先, VIP"
         self.negative_text = negative_text.strip() if negative_text else ""
+        self.negative_keywords = [
+            kw.strip() for kw in self.negative_text.split(",")
+            if kw and kw.strip()
+        ]
         self.driver = None
         self.ocr = None
         self.previous_captcha_answer = None
@@ -296,6 +302,20 @@ class TicketBot:
             return True
         except TimeoutException:
             return False
+    
+    def _contains_negative_keyword(self, text: str) -> bool:
+        """
+        檢查給定文字中是否包含任一負面關鍵字。
+        
+        例如：
+            self.negative_text = "身障, 優先, VIP"
+        則只要文字中包含「身障」或「優先」或「VIP」任一項，就會回傳 True。
+        """
+        if not self.negative_keywords:
+            return False
+        if not text:
+            return False
+        return any(kw in text for kw in self.negative_keywords)
     
     def _check_chrome_versions(self, chromedriver_path: Path, chrome_binary: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
         """
@@ -1230,9 +1250,9 @@ class TicketBot:
                                         except:
                                             continue
                                     
-                                    # 检查是否包含 negative text
-                                    if self.negative_text and self.negative_text in zone_text:
-                                        print(f"  ⚠️ 跳过区域（包含负面文字 '{self.negative_text}'）: {zone_text}")
+                                    # 檢查是否包含任一負面關鍵字
+                                    if self._contains_negative_keyword(zone_text):
+                                        print(f"  ⚠️ 跳过区域（包含负面文字: {self.negative_text}）: {zone_text}")
                                         continue
                                     # 提取价位数字
                                     numbers = re.findall(r'\d+', zone_text)
@@ -1319,8 +1339,8 @@ class TicketBot:
                                             except:
                                                 continue
                                         
-                                        # 检查是否包含 negative text
-                                        if self.negative_text and self.negative_text in zone_text:
+                                        # 檢查是否包含任一負面關鍵字
+                                        if self._contains_negative_keyword(zone_text):
                                             continue
                                         # 从文本中提取所有数字，寻找匹配的价位
                                         numbers = re.findall(r'\d+', zone_text)
@@ -1695,15 +1715,48 @@ class TicketBot:
                 print(f"❌ 勾选同意复选框失败: {str(e)}")
                 return False
             
-            # 4. 等待用户点击提交按钮并完成支付
-            print("[步骤5-4] 等待用户操作...")
+            # 4. 自動點擊提交按鈕並等待使用者完成支付
+            print("[步骤5-4] 點擊提交按鈕並等待支付...")
             try:
-                # 检查提交按钮是否存在
-                submit_button = self.driver.find_element(By.CSS_SELECTOR, "button.btn-primary.btn-green[type='submit']")
-                print("✅ 提交按钮已就绪")
+                # 針對 tixcraft 目前頁面結構，優先使用精準 XPath：
+                # //*[@id="form-ticket-ticket"]/div[4]/button[2]
+                submit_xpath = "//*[@id='form-ticket-ticket']/div[4]/button[2]"
+                try:
+                    submit_button = WebDriverWait(self.driver, 10).until(
+                        EC.element_to_be_clickable((By.XPATH, submit_xpath))
+                    )
+                    print("✅ 提交按钮已就绪（XPath 匹配，元素可點擊）")
+                except TimeoutException:
+                    # 如果 XPath 匹配失敗，再退回原本的 CSS 選擇器作為備援
+                    submit_button = WebDriverWait(self.driver, 10).until(
+                        EC.element_to_be_clickable(
+                            (By.CSS_SELECTOR, "button.btn-primary.btn-green[type='submit']")
+                        )
+                    )
+                    print("✅ 提交按钮已就绪（CSS 匹配，元素可點擊）")
 
-                submit_button.click()
-                print("✅ 點擊提交")
+                # 先捲動到畫面中央，避免被其他元素遮擋
+                try:
+                    self.driver.execute_script(
+                        "arguments[0].scrollIntoView({block: 'center', inline: 'center'});",
+                        submit_button,
+                    )
+                    self._sleep_with_pause(0.2)
+                except Exception:
+                    pass
+
+                # 優先使用 JavaScript 點擊，避免「is not clickable」問題
+                try:
+                    self.driver.execute_script("arguments[0].click();", submit_button)
+                    print("✅ 已透過 JavaScript 點擊提交按鈕")
+                except Exception as js_err:
+                    print(f"⚠️ JavaScript 點擊提交按鈕失敗，改用 WebDriver.click(): {js_err}")
+                    try:
+                        submit_button.click()
+                        print("✅ 已透過 WebDriver.click() 點擊提交按鈕")
+                    except Exception as wd_err:
+                        print(f"❌ 提交按鈕點擊仍然失敗: {wd_err}")
+                        return False
                 
                 # 记录当前 URL
                 current_url = self.driver.current_url
