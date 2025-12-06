@@ -24,6 +24,25 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 from urllib.parse import urljoin
 
+# 抑制 onnxruntime 的警告输出（在导入 ddddocr 之前设置）
+# 这个环境变量可以抑制 onnxruntime 的日志输出，包括形状不匹配的警告
+# 注意：如果警告仍然出现，建议升级 ddddocr: pip install --upgrade ddddocr
+os.environ.setdefault('ORT_LOGGING_LEVEL', '3')  # 3 = ERROR, 4 = FATAL (只显示错误和致命错误)
+
+# 修复 Pillow 10.0.0+ 版本中 ANTIALIAS 被移除的问题
+# 在导入 ddddocr 之前应用此补丁，因为 ddddocr 内部可能使用 PIL.Image.ANTIALIAS
+try:
+    from PIL import Image
+    # 如果 ANTIALIAS 不存在，添加兼容性属性
+    if not hasattr(Image, 'ANTIALIAS'):
+        # 在 Pillow 10.0.0+ 中，使用 LANCZOS 替代 ANTIALIAS
+        if hasattr(Image, 'Resampling'):
+            Image.ANTIALIAS = Image.Resampling.LANCZOS
+        elif hasattr(Image, 'LANCZOS'):
+            Image.ANTIALIAS = Image.LANCZOS
+except ImportError:
+    pass  # PIL 未安装，跳过补丁
+
 
 class NonBrowser:
     """非浏览器请求辅助类，用于获取验证码"""
@@ -121,11 +140,17 @@ class TicketBot:
     def _init_ocr(self):
         """初始化 OCR 识别器"""
         try:
+            # 抑制 onnxruntime 的警告（包括形状不匹配警告）
+            import warnings
+            warnings.filterwarnings('ignore', category=UserWarning, module='onnxruntime')
+            warnings.filterwarnings('ignore', message='.*Expected shape.*does not match.*')
+            
             import ddddocr
-            self.ocr = ddddocr.DdddOcr(show_ad=False)
+            self.ocr = ddddocr.DdddOcr()
             print("✅ ddddocr 已初始化")
         except ImportError:
             print("⚠️ ddddocr 未安装，将使用手动输入验证码")
+            print("💡 安装方法: pip install ddddocr")
             self.ocr = None
         except Exception as e:
             print(f"⚠️ OCR 初始化失败: {str(e)}")
@@ -162,6 +187,44 @@ class TicketBot:
             sleep_time = min(check_interval, remaining)
             time.sleep(sleep_time)
             elapsed += sleep_time
+    
+    def _smart_wait_for_page_refresh(self, timeout=2):
+        """
+        智能等待页面刷新：最多等待指定时间，如果页面已加载则立即继续
+        
+        Args:
+            timeout: 最大等待时间（秒），默认2秒
+        """
+        try:
+            # 等待页面加载完成（document.readyState 为 complete）
+            WebDriverWait(self.driver, timeout).until(
+                lambda driver: driver.execute_script("return document.readyState") == "complete"
+            )
+        except TimeoutException:
+            pass  # 超时也继续，不阻塞
+    
+    def _smart_wait_for_elements(self, by, value, timeout=2, min_count=1):
+        """
+        智能等待元素出现：最多等待指定时间，如果元素提前出现则立即返回
+        
+        Args:
+            by: By 选择器类型
+            value: 选择器值
+            timeout: 最大等待时间（秒），默认2秒
+            min_count: 最少需要找到的元素数量
+        
+        Returns:
+            bool: 是否找到足够的元素
+        """
+        try:
+            def elements_present(driver):
+                elements = driver.find_elements(by, value)
+                return len(elements) >= min_count
+            
+            WebDriverWait(self.driver, timeout).until(elements_present)
+            return True
+        except TimeoutException:
+            return False
     
     def _wait_for_continue(self, message: str = "等待继续..."):
         """等待用户继续（通过 GUI 按钮或 Enter 键）"""
@@ -510,7 +573,7 @@ class TicketBot:
                             print("   2. 检查 ChromeDriver 版本是否与 Chrome 浏览器版本匹配")
                             print("   3. 运行: killall -9 chromedriver 2>/dev/null || true")
                         
-                        self._sleep_with_pause(2)  # 增加等待时间
+                        self._sleep_with_pause(1)  # 错误重试时最多等待1秒
                         continue
                     else:
                         print(f"❌ Chrome 启动失败，已重试 {max_retries} 次")
@@ -745,11 +808,8 @@ class TicketBot:
                             print(f"❌ 立即购票按钮点击失败: {final_err}")
                             return False
                     
-                    # 等待页面响应（「Find tickets」按钮可能需要2-3秒才会出现）
-                    print("⏳ 等待页面加载（「Find tickets」按钮可能需要2-3秒才会出现）...")
-                    self._sleep_with_pause(3)  # 等待3秒，确保页面完全加载
-                    
-                    # 等待列表容器出现或页面跳转（智能等待）
+                    # 智能等待页面响应：最多等待3秒，如果列表容器或页面跳转提前出现则立即继续
+                    print("⏳ 等待页面加载（最多等待3秒，如果元素提前出现则立即继续）...")
                     try:
                         def list_or_redirect_appeared(driver):
                             # 检查列表容器是否出现
@@ -762,10 +822,11 @@ class TicketBot:
                                 return True
                             return False
                         
-                        WebDriverWait(self.driver, 10).until(list_or_redirect_appeared)
+                        # 最多等待3秒，如果元素提前出现则立即继续
+                        WebDriverWait(self.driver, 3).until(list_or_redirect_appeared)
                         print("✅ 列表容器已出现")
                     except TimeoutException:
-                        print("⚠️ 等待列表容器超时，但继续执行...")
+                        print("⚠️ 3秒内未检测到列表容器，但继续执行...")
                         # 可能已经跳转到其他页面，继续执行
                     
                     return True
@@ -776,7 +837,7 @@ class TicketBot:
                         print("⚠️ 刷新页面重试...")
                         self.driver.refresh()
                         refresh_count += 1
-                        self._sleep_with_pause(2)  # 等待页面刷新
+                        self._smart_wait_for_page_refresh(timeout=2)  # 智能等待页面刷新，最多2秒
                         continue
                     else:
                         print("❌ 刷新次数已达上限，找不到立即购票按钮")
@@ -788,7 +849,7 @@ class TicketBot:
                     print("⚠️ 刷新页面重试...")
                     self.driver.refresh()
                     refresh_count += 1
-                    self._sleep_with_pause(2)  # 等待页面刷新
+                    self._sleep_with_pause(1)  # 错误重试时最多等待1秒
                     continue
                 return False
         
@@ -834,7 +895,6 @@ class TicketBot:
                     
                     # 额外等待，确保「Find tickets」按钮完全加载（可能需要2-3秒）
                     print("⏳ 等待「Find tickets」按钮完全加载...")
-                    self._sleep_with_pause(2)  # 等待2秒，确保按钮完全出现
                     
                     return True
                 except TimeoutException:
@@ -1030,7 +1090,8 @@ class TicketBot:
                     if retry_count < max_retries - 1:
                         if self._retry_click_buy_ticket():
                             retry_count += 1
-                            self._sleep_with_pause(1)  # 等待列表重新加载
+                            # 智能等待列表重新加载，最多2秒
+                            self._smart_wait_for_elements(By.CSS_SELECTOR, "div.zone-label", timeout=2, min_count=1)
                             continue
                     else:
                         print("❌ 重试次数已达上限，无法找到按钮")
@@ -1741,7 +1802,8 @@ class TicketBot:
                         "arguments[0].scrollIntoView({block: 'center', inline: 'center'});",
                         submit_button,
                     )
-                    self._sleep_with_pause(0.2)
+                    # 滚动后短暂等待，确保滚动完成
+                    time.sleep(0.1)  # 固定等待0.1秒，因为滚动是瞬间完成的
                 except Exception:
                     pass
 
